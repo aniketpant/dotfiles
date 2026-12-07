@@ -28,8 +28,11 @@ Personal Zsh dotfiles managed with [GNU Stow](https://www.gnu.org/software/stow/
 ├── keyd/
 │   ├── default.conf  # global macOS-style Cmd layer (installed to /etc/keyd)
 │   └── app.conf      # per-app masks (installed to ~/.config/keyd)
+├── powershell/
+│   └── Microsoft.PowerShell_profile.ps1  # Windows shell profile
 ├── scripts/
 │   ├── setup-ubuntu.sh      # Ubuntu package & repository installer
+│   ├── setup-windows.ps1    # Windows package & config installer
 │   ├── setup-macos-keys.sh  # GNOME macOS-style keybinding setup
 │   └── setup-keyd.sh        # keyd Cmd-layer installer
 ├── starship/
@@ -42,7 +45,7 @@ Personal Zsh dotfiles managed with [GNU Stow](https://www.gnu.org/software/stow/
 │   ├── prompt.zsh    # prompt config (Starship handles this)
 │   ├── window.zsh    # terminal window title helper (defined, not hooked up)
 │   └── functions/    # autoloaded zsh functions
-└── Makefile          # install / clean / update / setup / macos-keys / keyd targets
+└── Makefile          # install / clean / update / setup / setup-windows / macos-keys / keyd targets
 ```
 
 ## Install
@@ -70,6 +73,57 @@ make install
 
 `make install` stows `git`, `zsh`, `bin`, `starship`, `ghostty`, `opencode`, and
 `pi` into `$HOME`.
+
+## Windows
+
+Windows has no native zsh, Ghostty, keyd, or GNU Stow, so the Unix setup does
+not apply. `scripts/setup-windows.ps1` installs the portable toolchain and links
+the configurations that do have a Windows home:
+
+```powershell
+git clone https://github.com/aniketpant/dotfiles "$HOME\.dotfiles"
+cd "$HOME\.dotfiles"
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
+```
+
+It installs, with winget:
+
+- **Prompt & navigation:** Starship, zoxide, direnv
+- **Files & search:** eza, bat, ripgrep, fzf, delta
+- **Editor & GitHub:** Neovim, GitHub CLI
+
+Then it:
+
+- writes `~/.gitconfig` from `git/.gitconfig` and adds `~/.gitconfig-windows`
+  with `credential.helper=manager` (Git for Windows has no `cache` helper) and
+  `core.autocrlf=input`;
+- hard-links `~/.gitignore`, `~/.gitmessage`, `~/.config/starship.toml`,
+  `~/.config/opencode/cli.json`, and the PowerShell profile;
+- merges `pi/.pi/agent/settings.json` into `~/.pi/agent/settings.json` without
+  dropping the packages `pi install` registered on this machine;
+- installs CommitMono per user (no admin).
+
+Options: `-SkipPackages`, `-SkipFonts`, `-SkipProfile`, `-Force`. Re-run after
+`git pull` to refresh linked files.
+
+`direnv` 2.38 has no PowerShell hook and needs Git Bash on `PATH`; the profile
+adds `C:\Program Files\Git\bin`, so use `direnv allow` from Git Bash or
+`direnv exec . <command>` from PowerShell.
+
+The global OpenCode config that loads the botfiles skills and plugins in every
+project carries machine-specific absolute paths; the [botfiles
+README](https://github.com/aniketpant/botfiles) shows the file to create. This
+repo only links the TUI settings (`~/.config/opencode/cli.json`).
+
+### What stays Unix-only
+
+| Piece | Windows alternative |
+|-------|---------------------|
+| `zsh/`, zinit, `.zshrc` | PowerShell profile (`powershell/Microsoft.PowerShell_profile.ps1`) |
+| Ghostty | Windows Terminal |
+| keyd Cmd layer | PowerToys Keyboard Manager |
+| `bin/` git helpers (POSIX sh) | Git Bash, or call `git` directly |
+| GNU Stow | `setup-windows.ps1` hard-links the applicable files |
 
 ## Theme Sync
 

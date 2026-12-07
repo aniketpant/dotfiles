@@ -1,4 +1,4 @@
-.PHONY: install clean update setup setup-ubuntu macos-keys keyd fonts
+.PHONY: install clean update setup setup-ubuntu setup-windows macos-keys keyd fonts
 
 PACKAGES = git zsh starship ghostty opencode pi
 BIN_DIR = $(HOME)/bin
@@ -19,6 +19,9 @@ setup: setup-ubuntu
 
 setup-ubuntu:
 	./scripts/setup-ubuntu.sh
+
+setup-windows:
+	powershell -ExecutionPolicy Bypass -File ./scripts/setup-windows.ps1
 
 macos-keys:
 	./scripts/setup-macos-keys.sh

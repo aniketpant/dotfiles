@@ -1,0 +1,360 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Windows setup for personal dotfiles.
+
+.DESCRIPTION
+    Installs the portable toolchain with winget, links the configurations that
+    have a native Windows home, merges pi's settings without dropping the
+    packages already installed, and installs the CommitMono fonts per user.
+
+    The Unix-only layers (zsh/zinit, Ghostty, keyd, GNU Stow) are not installed:
+    use Windows Terminal + PowerShell on Windows, and PowerToys Keyboard Manager
+    if you want the macOS-style Cmd layer.
+
+.PARAMETER SkipPackages
+    Do not install the winget packages.
+
+.PARAMETER SkipFonts
+    Do not install CommitMono.
+
+.PARAMETER SkipProfile
+    Do not link the PowerShell profile.
+
+.PARAMETER Force
+    Replace existing files without keeping a timestamped backup.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1 -SkipPackages -SkipFonts
+#>
+[CmdletBinding()]
+param(
+    [switch]$SkipPackages,
+    [switch]$SkipFonts,
+    [switch]$SkipProfile,
+    [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+$Repo = Split-Path -Parent $PSScriptRoot
+$HomeDir = $HOME
+
+function Write-Step {
+    param([string]$Message)
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Write-Ok {
+    param([string]$Message)
+    Write-Host "==> $Message" -ForegroundColor Green
+}
+
+function Write-Warn {
+    param([string]$Message)
+    Write-Host "WARNING: $Message" -ForegroundColor Yellow
+}
+
+function Write-Fail {
+    param([string]$Message)
+    Write-Host "ERROR: $Message" -ForegroundColor Red
+}
+
+function Update-SessionPath {
+    $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $user = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = "$machine;$user"
+}
+
+function Write-Utf8NoBom {
+    param([string]$Path, [string]$Text)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $Text, $utf8)
+}
+
+function Install-WingetPackage {
+    param([string]$Id)
+
+    $listed = & winget list --exact --id $Id --source winget --accept-source-agreements 2>$null | Out-String
+    if ($listed -match [regex]::Escape($Id)) {
+        Write-Ok "$Id already installed"
+        return
+    }
+
+    Write-Step "Installing $Id"
+    $output = & winget install --exact --id $Id --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity --silent 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "winget could not install $Id (exit $LASTEXITCODE)"
+        if ($output) { Write-Host $output.Trim() }
+    }
+    else {
+        Write-Ok "$Id installed"
+    }
+}
+
+function Backup-Existing {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return }
+    if ($Force) {
+        Remove-Item -LiteralPath $Path -Force -Recurse
+        return
+    }
+    $stamp = Get-Date -Format 'yyyyMMddHHmmss'
+    $backup = "$Path.bak-$stamp"
+    Move-Item -LiteralPath $Path -Destination $backup -Force
+    Write-Warn "backed up $Path -> $backup"
+}
+
+function Link-Config {
+    param(
+        [string]$Source,
+        [string]$Target,
+        [switch]$Copy
+    )
+
+    if (-not (Test-Path $Source)) {
+        Write-Warn "missing source: $Source"
+        return
+    }
+
+    if (Test-Path $Target) {
+        $same = $false
+        try {
+            $same = (Get-FileHash -LiteralPath $Target).Hash -eq (Get-FileHash -LiteralPath $Source).Hash
+        }
+        catch { $same = $false }
+
+        if ($same) {
+            Write-Ok "up to date: $Target"
+            return
+        }
+
+        Backup-Existing -Path $Target
+    }
+
+    $targetDir = Split-Path -Parent $Target
+    if ($targetDir -and -not (Test-Path $targetDir)) {
+        New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    }
+
+    if (-not $Copy) {
+        try {
+            New-Item -ItemType HardLink -Path $Target -Target $Source -Force | Out-Null
+            Write-Ok "hard-linked $Target"
+            return
+        }
+        catch {
+            Write-Warn "hard link failed for $Target; copying instead"
+        }
+    }
+
+    Copy-Item -LiteralPath $Source -Destination $Target -Force
+    Write-Ok "copied $Target"
+}
+
+function Install-GitConfig {
+    $source = Join-Path $Repo 'git\.gitconfig'
+    $target = Join-Path $HomeDir '.gitconfig'
+    $include = Join-Path $HomeDir '.gitconfig-windows'
+
+    if (-not (Test-Path $source)) {
+        Write-Warn "missing source: $source"
+        return
+    }
+
+    # Machine-specific overrides live in a separate file so the tracked
+    # .gitconfig stays valid on macOS and Linux.
+    $overrides = @"
+# Generated by scripts/setup-windows.ps1. Not tracked.
+[credential]
+  # Git for Windows has no credential-cache; reset the Unix helper and use GCM.
+  helper =
+  helper = manager
+
+[core]
+  # Keep LF in the repository; check out without conversion.
+  autocrlf = input
+"@
+    Write-Utf8NoBom -Path $include -Text $overrides
+
+    $text = Get-Content -LiteralPath $source -Raw
+    $includeLine = "[include]`r`n  path = ~/.gitconfig-windows`r`n"
+    if ($text -notmatch '(?m)^\[include\]') {
+        $text = $text.TrimEnd() + "`r`n`r`n" + $includeLine
+    }
+
+    if ((Test-Path $target) -and -not $Force) {
+        $existing = Get-Content -LiteralPath $target -Raw
+        if ($existing -notmatch 'setup-windows\.ps1|\.gitconfig-windows') {
+            Backup-Existing -Path $target
+        }
+    }
+
+    Write-Utf8NoBom -Path $target -Text $text
+    Write-Ok "wrote $target (Windows overrides in $include)"
+}
+
+function Merge-PiSettings {
+    $source = Join-Path $Repo 'pi\.pi\agent\settings.json'
+    $target = Join-Path $HomeDir '.pi\agent\settings.json'
+
+    if (-not (Test-Path $source)) {
+        Write-Warn "missing source: $source"
+        return
+    }
+
+    if (-not (Test-Path $target)) {
+        $obj = Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
+        $obj.PSObject.Properties.Remove('packages')
+        Write-Utf8NoBom -Path $target -Text ($obj | ConvertTo-Json -Depth 10)
+        Write-Ok "wrote $target"
+        return
+    }
+
+    $sourceObj = Get-Content -LiteralPath $source -Raw | ConvertFrom-Json
+    $targetObj = Get-Content -LiteralPath $target -Raw | ConvertFrom-Json
+
+    foreach ($prop in $sourceObj.PSObject.Properties) {
+        # The tracked file points at another machine's checkout; keep whatever
+        # `pi install` registered here.
+        if ($prop.Name -eq 'packages') { continue }
+
+        if ($null -eq $targetObj.PSObject.Properties[$prop.Name]) {
+            $targetObj | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value
+        }
+        else {
+            $targetObj.($prop.Name) = $prop.Value
+        }
+    }
+
+    Write-Utf8NoBom -Path $target -Text ($targetObj | ConvertTo-Json -Depth 10)
+    Write-Ok "merged $target (packages preserved)"
+}
+
+function Install-Fonts {
+    $zip = Join-Path $Repo 'fonts\CommitMonoV143.zip'
+    if (-not (Test-Path $zip)) {
+        Write-Warn "missing font archive: $zip"
+        return
+    }
+
+    $fontDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+    New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
+
+    $temp = Join-Path $env:TEMP ("commitmono-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $temp | Out-Null
+
+    try {
+        Expand-Archive -LiteralPath $zip -DestinationPath $temp -Force
+        $fonts = Get-ChildItem -Path $temp -Include '*.otf', '*.ttf' -File -Recurse
+        if (-not $fonts) {
+            Write-Warn "no font files found in $zip"
+            return
+        }
+
+        $key = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+        if (-not (Test-Path $key)) {
+            New-Item -Path $key -Force | Out-Null
+        }
+
+        foreach ($font in $fonts) {
+            $dest = Join-Path $fontDir $font.Name
+            Copy-Item -LiteralPath $font.FullName -Destination $dest -Force
+
+            $kind = if ($font.Extension -eq '.otf') { 'OpenType' } else { 'TrueType' }
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($font.Name) + " ($kind)"
+            New-ItemProperty -Path $key -Name $name -Value $font.Name -PropertyType String -Force | Out-Null
+        }
+
+        Write-Ok "installed $($fonts.Count) CommitMono fonts for the current user"
+        Write-Host '    Restart open terminals and editors to pick up the new font.'
+    }
+    finally {
+        Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Add-UserPath {
+    param([string]$Directory)
+    if (-not (Test-Path $Directory)) { return }
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = $userPath -split ';' | Where-Object { $_ }
+    if ($parts -notcontains $Directory) {
+        [Environment]::SetEnvironmentVariable('Path', (($parts + $Directory) -join ';'), 'User')
+        Write-Ok "added $Directory to the user PATH"
+    }
+}
+
+# ---------------------------------------------------------------------------
+Write-Step "Windows dotfiles setup ($Repo)"
+
+if (-not $SkipPackages) {
+    Write-Step 'Installing the portable toolchain'
+    $packages = @(
+        'Starship.Starship'
+        'ajeetdsouza.zoxide'
+        'junegunn.fzf'
+        'sharkdp.bat'
+        'eza-community.eza'
+        'dandavison.delta'
+        'BurntSushi.ripgrep.MSVC'
+        'Neovim.Neovim'
+        'direnv.direnv'
+        'GitHub.cli'
+    )
+    foreach ($id in $packages) {
+        Install-WingetPackage -Id $id
+    }
+    Update-SessionPath
+}
+
+# ---------------------------------------------------------------------------
+Write-Step 'Linking configurations'
+Link-Config -Source (Join-Path $Repo 'git\.gitignore') -Target (Join-Path $HomeDir '.gitignore')
+Link-Config -Source (Join-Path $Repo 'git\.gitmessage') -Target (Join-Path $HomeDir '.gitmessage')
+Link-Config -Source (Join-Path $Repo 'starship\.config\starship.toml') -Target (Join-Path $HomeDir '.config\starship.toml')
+Link-Config -Source (Join-Path $Repo 'opencode\.config\opencode\cli.json') -Target (Join-Path $HomeDir '.config\opencode\cli.json')
+Install-GitConfig
+
+if (-not $SkipProfile) {
+    Link-Config -Source (Join-Path $Repo 'powershell\Microsoft.PowerShell_profile.ps1') -Target $PROFILE
+}
+
+Merge-PiSettings
+
+# ---------------------------------------------------------------------------
+if (-not $SkipFonts) {
+    Write-Step 'Installing fonts'
+    Install-Fonts
+}
+
+# ---------------------------------------------------------------------------
+Write-Step 'PATH'
+Add-UserPath -Directory (Join-Path $HomeDir '.bun\bin')
+Update-SessionPath
+
+# ---------------------------------------------------------------------------
+Write-Step 'Verifying'
+$checks = @('git', 'starship', 'zoxide', 'fzf', 'bat', 'eza', 'delta', 'rg', 'nvim', 'direnv', 'gh', 'bun', 'pi')
+foreach ($cmd in $checks) {
+    $found = Get-Command $cmd -ErrorAction SilentlyContinue
+    if ($found) {
+        Write-Host ("  {0,-10} {1}" -f $cmd, $found.Source) -ForegroundColor Green
+    }
+    else {
+        Write-Host ("  {0,-10} not found" -f $cmd) -ForegroundColor Yellow
+    }
+}
+
+Write-Ok 'Windows setup complete.'
+Write-Host ''
+Write-Host 'Next steps:'
+Write-Host '  1. Open a new terminal (or run: . $PROFILE) to load the profile.'
+Write-Host '  2. Unix-only pieces stay on macOS/Linux: zsh/zinit, Ghostty, keyd, stow.'
+Write-Host '  3. Re-run this script after `git pull` to refresh linked files.'

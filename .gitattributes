@@ -1,0 +1,12 @@
+# Normalize text to LF in the repository and in the working tree. The shell
+# scripts and zsh files must keep LF even when checked out on Windows.
+* text=auto eol=lf
+
+# Archives and fonts are binary.
+*.zip binary
+*.otf binary
+*.ttf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
