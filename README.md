@@ -95,8 +95,15 @@ It installs, with winget:
 Then it:
 
 - writes `~/.gitconfig` from `git/.gitconfig` and adds `~/.gitconfig-windows`
-  with `credential.helper=manager` (Git for Windows has no `cache` helper) and
-  `core.autocrlf=input`;
+  with `credential.helper=manager` (Git for Windows has no `cache` helper),
+  `credential.interactive=never`, and `core.autocrlf=input`;
+- sets `credential.interactive=never` so Git Credential Manager never opens an
+  interactive sign-in prompt: a non-interactive agent shell with a stale or
+  missing token gets a fast `fatal:` instead of hanging. To sign in by hand,
+  override it for one command with `git -c credential.interactive=auto push`
+  (or `GCM_INTERACTIVE=auto git push`); do not export that override from the
+  PowerShell profile, because child agent shells inherit the environment and
+  lose the fail-fast default;
 - hard-links `~/.gitignore`, `~/.gitmessage`, `~/.config/starship.toml`,
   `~/.config/opencode/cli.json`, and the PowerShell profile;
 - merges `pi/.pi/agent/settings.json` into `~/.pi/agent/settings.json` without

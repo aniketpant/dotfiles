@@ -176,6 +176,10 @@ function Install-GitConfig {
   # Git for Windows has no credential-cache; reset the Unix helper and use GCM.
   helper =
   helper = manager
+  # Never launch GCM's interactive sign-in prompt: agent shells are
+  # non-interactive and a stale or missing token would hang forever. To sign
+  # in by hand, run `git -c credential.interactive=auto <command>`.
+  interactive = never
 
 [core]
   # Keep LF in the repository; check out without conversion.
